@@ -1,7 +1,9 @@
 import re
 import shutil
 import zipfile
+import threading
 import subprocess
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple
@@ -106,8 +108,9 @@ def render_from_zip(
     keep_gaps: bool = False,
     orig_audio_volume: float = 0.0,
     fps: int = 30,
-    crf: int = 23,
-    preset: str = "fast",
+    crf: int = 24,
+    preset: str = "ultrafast",
+    max_workers: int = 3,
     on_progress: Optional[Callable[[int, str], None]] = None,
 ) -> Tuple[str, List[dict]]:
     def report_progress(pct: int, msg: str):
@@ -136,47 +139,55 @@ def render_from_zip(
         )
 
     video_dur = get_media_duration(video_path)
-    clip_files: List[Path] = []
-    report: List[dict] = []
-
-    def make_gap_clip(t0: float, t1: float, label: str):
-        dur = t1 - t0
-        if dur < 0.08:
-            return
-        out_c = work / f"{label}.mp4"
-        cmd = [
-            "ffmpeg", "-y", "-ss", f"{t0:.3f}", "-to", f"{t1:.3f}", "-i", video_path,
-            "-f", "lavfi", "-t", f"{dur:.3f}", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
-            "-map", "0:v:0", "-map", "1:a:0",
-            "-r", str(fps), "-c:v", "libx264", "-preset", preset, "-crf", str(crf),
-            "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
-            "-shortest", str(out_c),
-        ]
-        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        clip_files.append(out_c)
-
     total = len(segments)
-    prev_end = 0.0
     min_pts = 1.0 / max(1.0, float(max_fast_factor))
     max_pts = max(1.0, float(max_slow_factor))
 
+    tasks = []
+    prev_end = 0.0
+    order = 0
     for i, (s, ap) in enumerate(zip(segments, audio_files), 1):
-        pct = 15 + int((i - 1) / total * 75)
-        report_progress(pct, f"Syncing clip {i}/{total} ({ap.name})...")
-
         v0 = max(0.0, min(s.start, video_dur))
         v1 = max(v0 + 0.05, min(s.end, video_dur))
-        orig_dur = v1 - v0
-
         if keep_gaps and v0 - prev_end > 0.12:
-            make_gap_clip(prev_end, v0, f"clip_{i:04d}_gap")
+            tasks.append(("gap", order, i, prev_end, v0, None))
+            order += 1
+        tasks.append(("seg", order, i, v0, v1, ap))
+        order += 1
+        prev_end = v1
+
+    if keep_gaps and video_dur - prev_end > 0.25:
+        tasks.append(("gap", order, total + 1, prev_end, min(video_dur, prev_end + 10.0), None))
+
+    completed = 0
+    lock = threading.Lock()
+    ordered_clips = {}
+    ordered_reports = {}
+
+    def process_task(task):
+        nonlocal completed
+        kind, ord_idx, seg_i, v0, v1, ap = task
+        orig_dur = max(0.05, v1 - v0)
+        out_c = work / f"clip_{ord_idx:05d}_{kind}.mp4"
+
+        if kind == "gap":
+            cmd = [
+                "ffmpeg", "-y", "-threads", "2",
+                "-ss", f"{v0:.3f}", "-t", f"{orig_dur:.3f}", "-i", video_path,
+                "-f", "lavfi", "-t", f"{orig_dur:.3f}",
+                "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
+                "-map", "0:v:0", "-map", "1:a:0",
+                "-r", str(fps), "-c:v", "libx264", "-preset", preset, "-crf", str(crf),
+                "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2",
+                "-shortest", str(out_c),
+            ]
+            subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return ord_idx, out_c, None
 
         hi_dur = max(0.15, get_media_duration(str(ap)))
-        raw_pts = hi_dur / orig_dur
-        pts = max(min_pts, min(max_pts, raw_pts))
+        pts = max(min_pts, min(max_pts, hi_dur / orig_dur))
 
-        out_c = work / f"clip_{i:04d}_seg.mp4"
         if orig_audio_volume > 0.0:
             fc = (
                 f"[0:v]setpts={pts:.6f}*PTS,fps={fps}[v];"
@@ -184,44 +195,56 @@ def render_from_zip(
                 f"[1:a][bg]amix=inputs=2:duration=first:dropout_transition=0[a]"
             )
             cmd = [
-                "ffmpeg", "-y", "-ss", f"{v0:.3f}", "-to", f"{v1:.3f}", "-i", video_path,
+                "ffmpeg", "-y", "-threads", "2",
+                "-ss", f"{v0:.3f}", "-t", f"{orig_dur:.3f}", "-i", video_path,
                 "-i", str(ap),
                 "-filter_complex", fc,
                 "-map", "[v]", "-map", "[a]",
                 "-c:v", "libx264", "-preset", preset, "-crf", str(crf),
                 "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
+                "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2",
                 "-shortest", str(out_c),
             ]
         else:
             cmd = [
-                "ffmpeg", "-y", "-ss", f"{v0:.3f}", "-to", f"{v1:.3f}", "-i", video_path,
+                "ffmpeg", "-y", "-threads", "2",
+                "-ss", f"{v0:.3f}", "-t", f"{orig_dur:.3f}", "-i", video_path,
                 "-i", str(ap),
                 "-vf", f"setpts={pts:.6f}*PTS,fps={fps}",
                 "-map", "0:v:0", "-map", "1:a:0",
                 "-c:v", "libx264", "-preset", preset, "-crf", str(crf),
                 "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
+                "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2",
                 "-shortest", str(out_c),
             ]
 
         subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        clip_files.append(out_c)
-        prev_end = v1
-
         action = "SLOW" if pts > 1.02 else ("FAST" if pts < 0.98 else "NORMAL")
-        report.append({
-            "index": i,
+        rep = {
+            "index": seg_i,
             "audio": ap.name,
             "video_range": f"{fmt_ts(v0)}–{fmt_ts(v1)}",
             "orig_sec": round(orig_dur, 2),
             "hindi_sec": round(hi_dur, 2),
             "action": action,
             "speed": f"{1.0 / pts:.2f}x",
-        })
+        }
+        with lock:
+            completed += 1
+            pct = 15 + int(completed / total * 75)
+            report_progress(pct, f"Fast synced {completed}/{total} clips ({ap.name})")
+        return ord_idx, out_c, rep
 
-    if keep_gaps and video_dur - prev_end > 0.25:
-        make_gap_clip(prev_end, min(video_dur, prev_end + 10.0), "clip_9999_tail")
+    with ThreadPoolExecutor(max_workers=max(1, int(max_workers))) as ex:
+        futures = [ex.submit(process_task, t) for t in tasks]
+        for fut in as_completed(futures):
+            ord_idx, out_c, rep = fut.result()
+            ordered_clips[ord_idx] = out_c
+            if rep is not None:
+                ordered_reports[ord_idx] = rep
+
+    clip_files = [ordered_clips[k] for k in sorted(ordered_clips.keys())]
+    report = [ordered_reports[k] for k in sorted(ordered_reports.keys())]
 
     report_progress(92, "Joining all clips into final MP4...")
     concat_txt = work / "concat.txt"
