@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hindi Video Sync Studio</title>
+  <style>
+    :root {
+      --bg: #0f1115;
+      --card: #171a21;
+      --border: #2a2f3a;
+      --text: #eef1f6;
+      --muted: #9aa4b2;
+      --accent: #4f8cff;
+      --accent-hover: #3b78f0;
+      --ok: #22c55e;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 18px;
+    }
+    .wrap { max-width: 720px; margin: 0 auto; }
+    h1 { font-size: 1.4rem; margin: 0 0 6px; }
+    .sub { color: var(--muted); font-size: 0.92rem; margin: 0 0 20px; line-height: 1.4; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+      margin-bottom: 16px;
+    }
+    .field { margin-bottom: 14px; }
+    label.title {
+      display: block;
+      font-weight: 600;
+      font-size: 0.9rem;
+      margin-bottom: 6px;
+    }
+    input[type="file"] {
+      width: 100%;
+      padding: 11px;
+      background: #101318;
+      border: 1px dashed var(--border);
+      border-radius: 10px;
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+    details { margin-top: 8px; }
+    summary {
+      cursor: pointer;
+      color: var(--muted);
+      font-size: 0.88rem;
+      font-weight: 600;
+      padding: 4px 0;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      margin-top: 12px;
+    }
+    input[type="number"], input[type="range"] {
+      width: 100%;
+      padding: 9px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #101318;
+      color: var(--text);
+      font-size: 0.92rem;
+    }
+    .check-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 12px;
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+    button {
+      width: 100%;
+      margin-top: 14px;
+      padding: 13px 18px;
+      border: none;
+      border-radius: 10px;
+      background: var(--accent);
+      color: #fff;
+      font-size: 1rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover { background: var(--accent-hover); }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    .progress-bar {
+      width: 100%;
+      height: 10px;
+      background: #101318;
+      border-radius: 999px;
+      overflow: hidden;
+      margin: 10px 0 8px;
+      border: 1px solid var(--border);
+    }
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--accent);
+      transition: width 0.25s ease;
+    }
+    .status-text { font-size: 0.9rem; color: var(--muted); }
+    .status-text.ok { color: var(--ok); font-weight: 600; }
+    .status-text.err { color: var(--err); font-weight: 600; }
+    a.dl-btn {
+      display: inline-block;
+      width: 100%;
+      text-align: center;
+      text-decoration: none;
+      background: var(--ok);
+      color: #06210f;
+      font-weight: 700;
+      padding: 13px 18px;
+      border-radius: 10px;
+      margin-top: 12px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 12px;
+      font-size: 0.82rem;
+    }
+    th, td {
+      border-bottom: 1px solid var(--border);
+      padding: 7px 6px;
+      text-align: left;
+    }
+    th { color: var(--muted); font-weight: 600; }
+    .table-scroll { overflow-x: auto; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Hindi Video Sync Studio</h1>
+    <p class="sub">Upload Chinese Video + Hindi SRT + Hindi MP3 ZIP. Har clip exact SRT timestamp se cut hokar Hindi audio ke according slow/fast sync hoga.</p>
+
+    <form id="syncForm" class="card">
+      <div class="field">
+        <label class="title">1. Chinese Video (.mp4 / .mkv / .mov)</label>
+        <input type="file" name="video" accept="video/*" required />
+      </div>
+      <div class="field">
+        <label class="title">2. Hindi SRT (.srt)</label>
+        <input type="file" name="srt" accept=".srt,text/plain" required />
+      </div>
+      <div class="field">
+        <label class="title">3. Hindi Audio Clips (.zip — per SRT line MP3s)</label>
+        <input type="file" name="audio_zip" accept=".zip,application/zip" required />
+      </div>
+
+      <details>
+        <summary>Advanced Sync Settings</summary>
+        <div class="grid">
+          <div>
+            <label class="title">Max Slow Factor</label>
+            <input type="number" name="max_slow" value="4.0" step="0.5" min="1.0" max="10.0" />
+          </div>
+          <div>
+            <label class="title">Max Fast Factor</label>
+            <input type="number" name="max_fast" value="3.0" step="0.5" min="1.0" max="10.0" />
+          </div>
+        </div>
+        <div style="margin-top:12px;">
+          <label class="title">Original Video Volume: <span id="volVal">0%</span></label>
+          <input type="range" id="volRange" name="orig_volume" min="0" max="0.3" step="0.02" value="0" />
+        </div>
+        <label class="check-row">
+          <input type="checkbox" name="keep_gaps" value="true" />
+          Keep silent gaps between SRT timestamps
+        </label>
+      </details>
+
+      <button type="submit" id="submitBtn">Start Sync & Render Video</button>
+    </form>
+
+    <div id="statusCard" class="card hidden">
+      <div id="statusText" class="status-text">Uploading files...</div>
+      <div class="progress-bar"><div id="progressFill" class="progress-fill"></div></div>
+      <a id="downloadBtn" class="dl-btn hidden" href="#">Download Synced MP4</a>
+      <div id="tableWrap" class="table-scroll hidden">
+        <table>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Audio</th>
+              <th>Orig (s)</th>
+              <th>Hindi (s)</th>
+              <th>Action</th>
+              <th>Speed</th>
+            </tr>
+          </thead>
+          <tbody id="reportBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const volRange = document.getElementById("volRange");
+    const volVal = document.getElementById("volVal");
+    volRange.addEventListener("input", () => {
+      volVal.textContent = Math.round(parseFloat(volRange.value) * 100) + "%";
+    });
+
+    const form = document.getElementById("syncForm");
+    const submitBtn = document.getElementById("submitBtn");
+    const statusCard = document.getElementById("statusCard");
+    const statusText = document.getElementById("statusText");
+    const progressFill = document.getElementById("progressFill");
+    const downloadBtn = document.getElementById("downloadBtn");
+    const tableWrap = document.getElementById("tableWrap");
+    const reportBody = document.getElementById("reportBody");
+
+    let pollTimer = null;
+
+    function setProgress(pct, msg, cls = "") {
+      progressFill.style.width = pct + "%";
+      statusText.textContent = `${pct}% — ${msg}`;
+      statusText.className = "status-text " + cls;
+    }
+
+    function renderReport(rows) {
+      reportBody.innerHTML = "";
+      if (!rows || !rows.length) return;
+      for (const r of rows) {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+          <td>${r.index}</td>
+          <td>${r.audio}</td>
+          <td>${r.orig_sec}</td>
+          <td>${r.hindi_sec}</td>
+          <td>${r.action}</td>
+          <td>${r.speed}</td>
+        `;
+        reportBody.appendChild(tr);
+      }
+      tableWrap.classList.remove("hidden");
+    }
+
+    async function pollJob(jobId) {
+      try {
+        const res = await fetch(`/api/jobs/${jobId}`);
+        const data = await res.json();
+        if (data.status === "running") {
+          setProgress(data.progress || 5, data.message || "Working...");
+          pollTimer = setTimeout(() => pollJob(jobId), 1500);
+        } else if (data.status === "done") {
+          setProgress(100, data.message || "Done!", "ok");
+          downloadBtn.href = `/api/jobs/${jobId}/download`;
+          downloadBtn.classList.remove("hidden");
+          renderReport(data.report);
+          submitBtn.disabled = false;
+        } else {
+          setProgress(100, "Error: " + (data.message || "Unknown error"), "err");
+          submitBtn.disabled = false;
+        }
+      } catch (e) {
+        pollTimer = setTimeout(() => pollJob(jobId), 2500);
+      }
+    }
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (pollTimer) clearTimeout(pollTimer);
+      submitBtn.disabled = true;
+      statusCard.classList.remove("hidden");
+      downloadBtn.classList.add("hidden");
+      tableWrap.classList.add("hidden");
+      setProgress(2, "Uploading files to server...");
+
+      const fd = new FormData(form);
+      if (!form.keep_gaps.checked) {
+        fd.set("keep_gaps", "false");
+      }
+
+      try {
+        const res = await fetch("/api/jobs", { method: "POST", body: fd });
+        const data = await res.json();
+        if (!res.ok || !data.job_id) {
+          throw new Error(data.detail || "Upload failed");
+        }
+        pollJob(data.job_id);
+      } catch (err) {
+        setProgress(0, "Upload Error: " + err.message, "err");
+        submitBtn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
